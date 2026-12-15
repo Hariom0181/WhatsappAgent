@@ -29,6 +29,16 @@ class WhatsAppNotificationListener : NotificationListenerService() {
 
         private const val MAX_FINGERPRINTS = 500
 
+        // Names WhatsApp uses for the account owner.
+        private val SELF_LABELS = setOf(
+            "you", "you:", "tú", "tu", "você", "vous", "du", "ты",
+            "आप", "तुम्ही", "आपण", "तुम", "أنت"
+        )
+
+        // Notification key -> last real (non-"You") conversation title.
+        private val conversationByKey =
+            java.util.concurrent.ConcurrentHashMap<String, String>()
+
         // "You: ..." (and common translations) at the start of the text.
         private val SELF_PREFIX = Regex(
             """^\s*(you|tú|você|vous|du|ты|आप|तुम्ही|आपण|तुम|أنت)\s*:\s*""",
@@ -174,7 +184,7 @@ class WhatsAppNotificationListener : NotificationListenerService() {
                 ?: "Unknown conversation"
 
         // Remove WhatsApp's changing unread-message count.
-        val conversation = rawConversation
+        val cleanedTitle = rawConversation
             .replace(
                 Regex(
                     """\s*\(\d+\s+messages?\)\s*$""",
@@ -183,6 +193,29 @@ class WhatsAppNotificationListener : NotificationListenerService() {
                 ""
             )
             .trim()
+        // The account owner as Android knows it (name is localized, e.g. "You").
+        val selfUser: Person? =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                extras.getParcelable("android.messagingUser")
+            } else {
+                null
+            }
+
+        // After you reply, WhatsApp changes the notification title from
+        // "Dad" to "You". Keep the conversation name stable by remembering
+        // the last real title for this notification.
+        val titleIsSelf =
+            cleanedTitle.trim().lowercase() in SELF_LABELS ||
+                    selfUser?.name?.toString()
+                        ?.equals(cleanedTitle, ignoreCase = true) == true
+
+        val conversation: String =
+            if (!titleIsSelf) {
+                conversationByKey[sbn.key] = cleanedTitle
+                cleanedTitle
+            } else {
+                conversationByKey[sbn.key] ?: cleanedTitle
+            }
 
         debug("Raw conversation: $rawConversation | Stable: $conversation")
 
@@ -209,14 +242,6 @@ class WhatsAppNotificationListener : NotificationListenerService() {
             debug("No individual message records found.")
             return
         }
-
-        // The account owner as Android knows it (name is localized, e.g. "You").
-        val selfUser: Person? =
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                extras.getParcelable("android.messagingUser")
-            } else {
-                null
-            }
 
         // Ordered list (oldest -> newest) so eviction removes the oldest.
         val processed = LinkedHashSet<String>(
@@ -278,9 +303,10 @@ class WhatsAppNotificationListener : NotificationListenerService() {
                 return@forEach
             }
 
-            // Fingerprint uses stable conversation identity.
+            // The conversation title can change (e.g. to "You" after a
+            // reply), so it must not be part of the fingerprint.
             val originalKey =
-                "$conversation|$timestampLong|$sender|$messageText"
+                "$timestampLong|$sender|$messageText"
 
             val fingerprint = MessageDigest
                 .getInstance("SHA-256")
@@ -346,13 +372,7 @@ class WhatsAppNotificationListener : NotificationListenerService() {
             senderPerson?.name?.toString()
         )
 
-        // WhatsApp's own label, in the common languages.
-        val selfLabels = setOf(
-            "you", "you:", "tú", "tu", "você", "vous", "du", "ты",
-            "आप", "तुम्ही", "आपण", "तुम", "أنت"
-        )
-
-        if (names.any { it.trim().lowercase() in selfLabels }) return true
+        if (names.any { it.trim().lowercase() in SELF_LABELS }) return true
 
         if (selfUser != null) {
             val selfName = selfUser.name?.toString()
@@ -373,6 +393,7 @@ class WhatsAppNotificationListener : NotificationListenerService() {
         // used to reply, so drop it.
         if (sbn.packageName in WHATSAPP_PACKAGES) {
             WhatsAppReplyActionStore.clear(sbn.key)
+            conversationByKey.remove(sbn.key)
         }
     }
 }
