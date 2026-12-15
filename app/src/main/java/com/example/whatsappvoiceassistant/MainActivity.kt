@@ -4,7 +4,13 @@ package com.example.whatsappvoiceassistant
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.example.whatsappvoiceassistant.ui.AssistantScreen
+import com.example.whatsappvoiceassistant.ui.SplashScreen
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -582,7 +588,11 @@ class MainActivity : ComponentActivity() {
 
             checkStartupPermissions()
 
-            enableEdgeToEdge()
+            enableEdgeToEdge(
+                statusBarStyle = SystemBarStyle.dark(
+                    android.graphics.Color.TRANSPARENT
+                )
+            )
 
             setContent {
                 WhatsAppVoiceAssistantTheme {
@@ -593,6 +603,9 @@ class MainActivity : ComponentActivity() {
                     var listenerConnected by remember { mutableStateOf(false) }
                     var accessGranted by remember { mutableStateOf(false) }
                     var batteryExempt by remember { mutableStateOf(true) }
+
+                    // Show the animated start screen once per launch.
+                    var showSplash by rememberSaveable { mutableStateOf(true) }
 
                     // Refresh the health status every 2 seconds.
                     LaunchedEffect(Unit) {
@@ -605,51 +618,51 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
+                    Crossfade(
+                        targetState = showSplash,
+                        animationSpec = tween(500),
+                        label = "splashToMain"
+                    ) { splashVisible ->
 
-                    Scaffold(
-                        modifier = Modifier.fillMaxSize()
-                    ) { innerPadding ->
+                        if (splashVisible) {
+                            SplashScreen(onFinished = { showSplash = false })
+                        } else {
+                            AssistantScreen(
+                                messages = messages,
 
-                        WhatsAppScreen(
-                            messages = messages,
+                                accessGranted = accessGranted,
+                                listenerConnected = listenerConnected,
+                                batteryExempt = batteryExempt,
+                                onFixListener = {
+                                    if (!hasNotificationAccess()) {
+                                        checkNotificationAccess()
+                                    } else {
+                                        WhatsAppNotificationListener.ensureConnected(this@MainActivity)
+                                    }
+                                },
+                                onDisableBatteryOptimization = {
+                                    requestIgnoreBatteryOptimizations()
+                                },
 
-                            accessGranted = accessGranted,
-                            listenerConnected = listenerConnected,
-                            batteryExempt = batteryExempt,
-                            onFixListener = {
-                                if (!hasNotificationAccess()) {
-                                    checkNotificationAccess()
-                                } else {
-                                    WhatsAppNotificationListener.ensureConnected(this@MainActivity)
-                                }
-                            },
-                            onDisableBatteryOptimization = {
-                                requestIgnoreBatteryOptimizations()
-                            },
+                                onTestSpeech = {
+                                    speechManager.speak(
+                                        "Hello boss! Your voice assistant is working."
+                                    )
+                                },
+                                onAskToReadMessage = {
+                                    askToReadMessage()
+                                },
+                                onRequestMicrophonePermission = {
+                                    requestMicrophonePermission()
+                                },
+                                onStartSpeechRecognition = {
+                                    startSpeechRecognition()
+                                },
 
-                            onTestSpeech = {
-                                speechManager.speak(
-                                    "Hello boss! Your voice assistant is working."
-                                )
-                            },
-
-                            onAskToReadMessage = {
-                                askToReadMessage()
-                            },
-
-                            onRequestMicrophonePermission = {
-                                requestMicrophonePermission()
-                            },
-
-                            onStartSpeechRecognition = {
-                                startSpeechRecognition()
-                            },
-
-                            recognizedText = recognizedText.value,
-                            recognitionError = recognitionError.value,
-
-                            modifier = Modifier.padding(innerPadding)
-                        )
+                                recognizedText = recognizedText.value,
+                                recognitionError = recognitionError.value
+                            )
+                        }
                     }
                 }
             }
@@ -690,223 +703,4 @@ class MainActivity : ComponentActivity() {
             }
             super.onDestroy()
         }
-    }
-
-    @Composable
-    fun WhatsAppScreen(
-        messages: List<WhatsAppMessage>,
-        accessGranted: Boolean,
-        listenerConnected: Boolean,
-        batteryExempt: Boolean,
-        onFixListener: () -> Unit,
-        onDisableBatteryOptimization: () -> Unit,
-        onTestSpeech: () -> Unit,
-        onAskToReadMessage: () -> Unit,
-        onRequestMicrophonePermission: () -> Unit,
-        onStartSpeechRecognition: () -> Unit,
-        recognizedText: String,
-        recognitionError: String,
-        modifier: Modifier = Modifier
-
-
-    ) {
-
-        Column(
-            modifier = modifier
-                .fillMaxSize()
-                .padding(16.dp)
-        ) {
-
-            Text(
-                text = "WhatsApp Voice Assistant",
-                style = MaterialTheme.typography.headlineSmall
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            val statusText = when {
-                !accessGranted -> "Notification access: OFF - tap Fix"
-                !listenerConnected -> "Notification listener: not connected - reconnecting..."
-                else -> "Notification listener: connected"
-            }
-
-            Text(
-                text = statusText,
-                style = MaterialTheme.typography.titleSmall,
-                color = if (accessGranted && listenerConnected)
-                    MaterialTheme.colorScheme.primary
-                else
-                    MaterialTheme.colorScheme.error
-            )
-
-            if (!(accessGranted && listenerConnected)) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Button(
-                    onClick = onFixListener,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Fix notification listener")
-                }
-            }
-
-            if (!batteryExempt) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Battery optimization may stop the listener in the background.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
-                )
-                Button(
-                    onClick = onDisableBatteryOptimization,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Disable battery optimization")
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Button(
-                onClick = onTestSpeech,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Test Speech")
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-// NEW TEST BUTTON
-            Button(
-                onClick = onAskToReadMessage,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Test Read Message Question")
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Button(
-                onClick = onRequestMicrophonePermission,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Enable Microphone")
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Button(
-                onClick = onStartSpeechRecognition,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Test Speech Recognition")
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Text(
-                text = "Recognized Speech:",
-                style = MaterialTheme.typography.titleMedium
-            )
-
-            Text(
-                text = recognizedText,
-                style = MaterialTheme.typography.bodyLarge
-            )
-
-            if (recognitionError.isNotEmpty()) {
-                Text(
-                    text = recognitionError,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Text(
-                text = "Detected messages and activities: ${messages.size}",
-                style = MaterialTheme.typography.bodyMedium
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            if (messages.isEmpty()) {
-
-                Text(
-                    text = "No WhatsApp messages detected yet.",
-                    style = MaterialTheme.typography.bodyLarge
-                )
-
-            } else {
-
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-
-                    items(
-                        items = messages,
-                        key = { it.id }
-                    ) { message ->
-
-                        MessageCard(message = message)
-                    }
-                }
-            }
-        }
-    }
-
-    @Composable
-    fun MessageCard(message: WhatsAppMessage) {
-
-        Card(
-            modifier = Modifier.fillMaxWidth()
-        ) {
-
-            Column(
-                modifier = Modifier.padding(16.dp)
-            ) {
-
-                Text(
-                    text = message.conversation,
-                    style = MaterialTheme.typography.titleMedium
-                )
-
-                Spacer(modifier = Modifier.height(4.dp))
-
-                Text(
-                    text = "Sender: ${message.sender}",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-
-                Spacer(modifier = Modifier.height(4.dp))
-
-                Text(
-                    text = "Category: ${message.type.name}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-
-                Text(
-                    text = message.text,
-                    style = MaterialTheme.typography.bodyLarge
-                )
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Text(
-                    text = formatTimestamp(message.timestamp),
-                    style = MaterialTheme.typography.labelSmall
-                )
-            }
-        }
-    }
-
-    fun formatTimestamp(timestamp: Long): String {
-
-        val formatter = SimpleDateFormat(
-            "dd MMM yyyy, hh:mm a",
-            Locale.getDefault()
-        )
-
-        return formatter.format(Date(timestamp))
     }
