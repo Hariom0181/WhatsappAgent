@@ -204,6 +204,14 @@ class WhatsAppNotificationListener : NotificationListenerService() {
             return
         }
 
+        // The account owner as Android knows it (name is localized, e.g. "You").
+        val selfUser: Person? =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                extras.getParcelable("android.messagingUser")
+            } else {
+                null
+            }
+
         // Ordered list (oldest -> newest) so eviction removes the oldest.
         val processed = LinkedHashSet<String>(
             preferences
@@ -243,11 +251,10 @@ class WhatsAppNotificationListener : NotificationListenerService() {
                     null
                 }
 
-            // Skip outgoing messages.
+            // Skip outgoing messages (anything written by the user).
             if (
-                sender.equals("You", ignoreCase = true) ||
-                senderPerson?.name?.toString()
-                    ?.equals("You", ignoreCase = true) == true
+                isOutgoing(sender, senderPerson, selfUser) ||
+                WhatsAppReplySender.wasSentByAssistant(conversation, messageText)
             ) {
                 debug("Outgoing message skipped.")
                 return@forEach
@@ -307,6 +314,38 @@ class WhatsAppNotificationListener : NotificationListenerService() {
             .apply()
 
         debug("New messages/events found: $newMessageCount")
+    }
+
+    private fun isOutgoing(
+        sender: String,
+        senderPerson: Person?,
+        selfUser: Person?
+    ): Boolean {
+        if (sender.isBlank()) return true
+
+        val names = listOfNotNull(
+            sender,
+            senderPerson?.name?.toString()
+        )
+
+        // WhatsApp's own label, in the common languages.
+        val selfLabels = setOf(
+            "you", "you:", "tú", "tu", "você", "vous", "du", "ты",
+            "आप", "तुम्ही", "आपण", "तुम", "أنت"
+        )
+
+        if (names.any { it.trim().lowercase() in selfLabels }) return true
+
+        if (selfUser != null) {
+            val selfName = selfUser.name?.toString()
+            if (!selfName.isNullOrBlank() && names.any { it.equals(selfName, true) }) {
+                return true
+            }
+            val selfKey = selfUser.key
+            if (selfKey != null && senderPerson?.key == selfKey) return true
+        }
+
+        return false
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
