@@ -28,6 +28,12 @@ class WhatsAppNotificationListener : NotificationListenerService() {
         )
 
         private const val MAX_FINGERPRINTS = 500
+
+        // "You: ..." (and common translations) at the start of the text.
+        private val SELF_PREFIX = Regex(
+            """^\s*(you|tú|você|vous|du|ты|आप|तुम्ही|आपण|तुम|أنت)\s*:\s*""",
+            RegexOption.IGNORE_CASE
+        )
         private const val PREF_ORDERED_IDS = "message_ids_ordered"
 
         /**
@@ -251,10 +257,22 @@ class WhatsAppNotificationListener : NotificationListenerService() {
                     null
                 }
 
+            debug(
+                "WhatsAppDirection | sender=$sender | person=${senderPerson?.name} | " +
+                        "self=${selfUser?.name} | textStartsWith=${messageText.take(12)}"
+            )
+
+            // WhatsApp sometimes puts the label inside the text itself,
+            // e.g. sender "Dad" with text "You: hello".
+            val strippedText = SELF_PREFIX.replace(messageText, "")
+            val hasSelfPrefix = strippedText.length != messageText.length
+
             // Skip outgoing messages (anything written by the user).
             if (
+                hasSelfPrefix ||
                 isOutgoing(sender, senderPerson, selfUser) ||
-                WhatsAppReplySender.wasSentByAssistant(conversation, messageText)
+                WhatsAppReplySender.wasSentByAssistant(conversation, messageText) ||
+                WhatsAppReplySender.wasSentByAssistant(conversation, strippedText)
             ) {
                 debug("Outgoing message skipped.")
                 return@forEach
