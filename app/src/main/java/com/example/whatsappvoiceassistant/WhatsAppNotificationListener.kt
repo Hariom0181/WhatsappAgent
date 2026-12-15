@@ -1,73 +1,160 @@
-
 package com.example.whatsappvoiceassistant
 
 import android.app.Notification
 import android.app.Person
+import android.content.ComponentName
+import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import androidx.core.app.NotificationManagerCompat
 import java.security.MessageDigest
 
 class WhatsAppNotificationListener : NotificationListenerService() {
+
+    companion object {
+        private const val TAG = "WhatsAppListener"
+
+        // WhatsApp and WhatsApp Business.
+        private val WHATSAPP_PACKAGES = setOf(
+            "com.whatsapp",
+            "com.whatsapp.w4b"
+        )
+
+        private const val MAX_FINGERPRINTS = 500
+        private const val PREF_ORDERED_IDS = "message_ids_ordered"
+
+        /**
+         * True only while Android has really bound this listener.
+         * Having the permission enabled in Settings does NOT mean the
+         * listener is bound (OEM battery managers can kill the process
+         * without rebinding it), so we track the connection ourselves.
+         */
+        @Volatile
+        var isConnected: Boolean = false
+            private set
+
+        private val mainHandler = Handler(Looper.getMainLooper())
+
+        /** True if the user has granted Notification Access to this app. */
+        fun isAccessGranted(context: Context): Boolean {
+            return NotificationManagerCompat
+                .getEnabledListenerPackages(context)
+                .contains(context.packageName)
+        }
+
+        /**
+         * Make sure the listener is bound. Safe to call often.
+         * 1. Ask Android to rebind.
+         * 2. If it is still not connected after a short wait, do the same
+         *    thing as manually toggling the permission: disable and
+         *    re-enable the listener component, then rebind again.
+         */
+        fun ensureConnected(context: Context) {
+            val appContext = context.applicationContext
+
+            if (!isAccessGranted(appContext) || isConnected) return
+
+            val component = ComponentName(
+                appContext,
+                WhatsAppNotificationListener::class.java
+            )
+
+            Log.w(TAG, "Access granted but listener not connected. Rebinding.")
+
+            try {
+                NotificationListenerService.requestRebind(component)
+            } catch (e: Exception) {
+                Log.e(TAG, "requestRebind failed", e)
+            }
+
+            mainHandler.postDelayed({
+                if (!isConnected && isAccessGranted(appContext)) {
+                    toggleComponent(appContext, component)
+                }
+            }, 2000L)
+        }
+
+        private fun toggleComponent(
+            context: Context,
+            component: ComponentName
+        ) {
+            Log.w(TAG, "Still not connected. Toggling listener component.")
+
+            val pm = context.packageManager
+
+            try {
+                pm.setComponentEnabledSetting(
+                    component,
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP
+                )
+                pm.setComponentEnabledSetting(
+                    component,
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    PackageManager.DONT_KILL_APP
+                )
+                NotificationListenerService.requestRebind(component)
+            } catch (e: Exception) {
+                Log.e(TAG, "Component toggle failed", e)
+            }
+        }
+    }
 
     private val preferences by lazy {
         getSharedPreferences("processed_messages", MODE_PRIVATE)
     }
 
-    override fun onListenerDisconnected() {
-        super.onListenerDisconnected()
+    private val isDebuggable by lazy {
+        (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+    }
 
-        Log.e(
-            "WhatsAppListener",
-            "NOTIFICATION LISTENER DISCONNECTED"
-        )
-
-        requestRebind(
-            android.content.ComponentName(
-                this,
-                WhatsAppNotificationListener::class.java
-            )
-        )
+    // Message text must never reach release logs.
+    private fun debug(message: String) {
+        if (isDebuggable) Log.d(TAG, message)
     }
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        isConnected = true
+        Log.d(TAG, "NOTIFICATION LISTENER CONNECTED")
+    }
 
-        Log.d(
-            "WhatsAppListener",
-            "NOTIFICATION LISTENER CONNECTED"
-        )
+    override fun onListenerDisconnected() {
+        super.onListenerDisconnected()
+        isConnected = false
+        Log.e(TAG, "NOTIFICATION LISTENER DISCONNECTED")
+
+        try {
+            NotificationListenerService.requestRebind(
+                ComponentName(this, WhatsAppNotificationListener::class.java)
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "requestRebind failed", e)
+        }
     }
 
     override fun onCreate() {
         super.onCreate()
-
-        Log.d(
-            "WhatsAppListener",
-            "WhatsApp notification listener initialized"
-        )
+        Log.d(TAG, "WhatsApp notification listener initialized")
     }
 
     override fun onDestroy() {
-        Log.e(
-            "WhatsAppListener",
-            "NOTIFICATION LISTENER DESTROYED"
-        )
-
+        isConnected = false
+        Log.e(TAG, "NOTIFICATION LISTENER DESTROYED")
         super.onDestroy()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         super.onNotificationPosted(sbn)
 
-        Log.d(
-            "WhatsAppListener",
-            "Notification received from: ${sbn.packageName}"
-        )
-
-        if (sbn.packageName != "com.whatsapp") {
+        if (sbn.packageName !in WHATSAPP_PACKAGES) {
             return
         }
 
@@ -91,53 +178,40 @@ class WhatsAppNotificationListener : NotificationListenerService() {
             )
             .trim()
 
-        Log.d(
-            "WhatsAppListener",
-            "Raw conversation: $rawConversation | Stable conversation: $conversation"
-        )
+        debug("Raw conversation: $rawConversation | Stable: $conversation")
 
-        // Capture WhatsApp's direct reply action.
-        val actions = notification.actions
-
-        actions?.firstOrNull { action ->
-            action.title?.toString()?.equals(
-                "Reply",
-                ignoreCase = true
-            ) == true && !action.remoteInputs.isNullOrEmpty()
-        }?.let { replyAction ->
-
-            WhatsAppReplyActionStore.save(
-                notificationKey = sbn.key,
-                conversation = conversation,
-                action = replyAction
-            )
-
-            Log.d(
-                "WhatsAppReply",
-                "Reply action stored successfully."
-            )
-        }
+        // Capture WhatsApp's direct reply action. Detect it by its
+        // RemoteInput (language independent), not by the "Reply" title.
+        notification.actions
+            ?.firstOrNull { action ->
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                        action.semanticAction == Notification.Action.SEMANTIC_ACTION_REPLY) ||
+                        !action.remoteInputs.isNullOrEmpty()
+            }
+            ?.let { replyAction ->
+                WhatsAppReplyActionStore.save(
+                    notificationKey = sbn.key,
+                    conversation = conversation,
+                    action = replyAction
+                )
+                Log.d("WhatsAppReply", "Reply action stored successfully.")
+            }
 
         val messages = extras.getParcelableArray("android.messages")
 
         if (messages.isNullOrEmpty()) {
-            Log.d(
-                "WhatsAppListener",
-                "No individual message records found."
-            )
+            debug("No individual message records found.")
             return
         }
 
-        Log.d(
-            "WhatsAppListener",
-            "Conversation: $conversation | Messages in notification: ${messages.size}"
+        // Ordered list (oldest -> newest) so eviction removes the oldest.
+        val processed = LinkedHashSet<String>(
+            preferences
+                .getString(PREF_ORDERED_IDS, "")
+                .orEmpty()
+                .split('\n')
+                .filter { it.isNotEmpty() }
         )
-
-        // Load previously processed message fingerprints.
-        val processed = preferences
-            .getStringSet("message_ids", emptySet())
-            ?.toMutableSet()
-            ?: mutableSetOf()
 
         var newMessageCount = 0
 
@@ -146,34 +220,22 @@ class WhatsAppNotificationListener : NotificationListenerService() {
             val messageBundle = parcelable as? Bundle
                 ?: return@forEach
 
-            // Extract message information.
             val sender = messageBundle.get("sender")?.toString()
+            val messageText = messageBundle.getCharSequence("text")?.toString()
+            val timestamp = messageBundle.get("time")?.toString()
 
-            val messageText =
-                messageBundle.getCharSequence("text")?.toString()
-
-            val timestamp =
-                messageBundle.get("time")?.toString()
-
-            if (
-                sender == null ||
-                messageText == null ||
-                timestamp == null
-            ) {
+            if (sender == null || messageText == null || timestamp == null) {
                 return@forEach
             }
 
             val timestampLong = timestamp.toLongOrNull()
 
             if (timestampLong == null) {
-                Log.w(
-                    "WhatsAppListener",
-                    "Invalid message timestamp: $timestamp"
-                )
+                Log.w(TAG, "Invalid message timestamp: $timestamp")
                 return@forEach
             }
 
-            // Read sender Person metadata on Android 9 and above.
+            // Read sender Person metadata (minSdk is 26, so always available).
             val senderPerson: Person? =
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     messageBundle.getParcelable("sender_person")
@@ -181,28 +243,17 @@ class WhatsAppNotificationListener : NotificationListenerService() {
                     null
                 }
 
-            Log.d(
-                "WhatsAppDirection",
-                "Sender: $sender | Person: ${senderPerson?.name}"
-            )
-
             // Skip outgoing messages.
             if (
                 sender.equals("You", ignoreCase = true) ||
-                senderPerson?.name?.toString()?.equals(
-                    "You",
-                    ignoreCase = true
-                ) == true
+                senderPerson?.name?.toString()
+                    ?.equals("You", ignoreCase = true) == true
             ) {
-                Log.d(
-                    "WhatsAppListener",
-                    "Outgoing message skipped."
-                )
+                debug("Outgoing message skipped.")
                 return@forEach
             }
 
             // Fingerprint uses stable conversation identity.
-            // It does not include WhatsApp's changing unread count.
             val originalKey =
                 "$conversation|$timestampLong|$sender|$messageText"
 
@@ -231,49 +282,40 @@ class WhatsAppNotificationListener : NotificationListenerService() {
 
                 // Add every new normal message to the voice batch.
                 if (messageType == MessageType.NORMAL_MESSAGE) {
-
                     WhatsAppMessageStore.addMessageToBatch(newMessage)
-
-                    Log.d(
-                        "WhatsAppListener",
-                        "Message added to sender batch: $conversation"
-                    )
                 }
 
-                Log.d(
-                    "WhatsAppListener",
+                debug(
                     "NEW MESSAGE/EVENT | Conversation: $conversation | " +
-                            "Sender: $sender | Text: $messageText | " +
-                            "Type: $messageType | Time: $timestampLong"
+                            "Sender: $sender | Type: $messageType | Time: $timestampLong"
                 )
 
             } else {
-
-                Log.d(
-                    "WhatsAppListener",
-                    "Duplicate skipped | Conversation: $conversation | " +
-                            "Sender: $sender | Time: $timestampLong"
-                )
+                debug("Duplicate skipped | Conversation: $conversation | Time: $timestampLong")
             }
         }
 
-        // Keep only the latest 500 fingerprints.
-        while (processed.size > 500) {
-            processed.remove(processed.first())
+        // Keep only the newest MAX_FINGERPRINTS (remove the oldest first).
+        val iterator = processed.iterator()
+        while (processed.size > MAX_FINGERPRINTS && iterator.hasNext()) {
+            iterator.next()
+            iterator.remove()
         }
 
-        // Save processed fingerprints.
         preferences.edit()
-            .putStringSet("message_ids", processed)
+            .putString(PREF_ORDERED_IDS, processed.joinToString("\n"))
             .apply()
 
-        Log.d(
-            "WhatsAppListener",
-            "New messages/events found: $newMessageCount"
-        )
+        debug("New messages/events found: $newMessageCount")
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         super.onNotificationRemoved(sbn)
+
+        // The PendingIntent in a dismissed notification can no longer be
+        // used to reply, so drop it.
+        if (sbn.packageName in WHATSAPP_PACKAGES) {
+            WhatsAppReplyActionStore.clear(sbn.key)
+        }
     }
 }

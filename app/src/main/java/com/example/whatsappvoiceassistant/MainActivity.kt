@@ -28,7 +28,10 @@ import android.util.Log
 import android.content.ComponentName
 import android.content.Intent
 import android.os.Build
+import android.net.Uri
+import android.os.PowerManager
 import android.provider.Settings
+import kotlinx.coroutines.delay
 
 
 
@@ -587,6 +590,21 @@ class MainActivity : ComponentActivity() {
                     val messages by WhatsAppMessageStore.messages
                         .collectAsStateWithLifecycle()
 
+                    var listenerConnected by remember { mutableStateOf(false) }
+                    var accessGranted by remember { mutableStateOf(false) }
+                    var batteryExempt by remember { mutableStateOf(true) }
+
+                    // Refresh the health status every 2 seconds.
+                    LaunchedEffect(Unit) {
+                        while (true) {
+                            accessGranted =
+                                WhatsAppNotificationListener.isAccessGranted(this@MainActivity)
+                            listenerConnected = WhatsAppNotificationListener.isConnected
+                            batteryExempt = isIgnoringBatteryOptimizations()
+                            delay(2000L)
+                        }
+                    }
+
 
                     Scaffold(
                         modifier = Modifier.fillMaxSize()
@@ -594,6 +612,20 @@ class MainActivity : ComponentActivity() {
 
                         WhatsAppScreen(
                             messages = messages,
+
+                            accessGranted = accessGranted,
+                            listenerConnected = listenerConnected,
+                            batteryExempt = batteryExempt,
+                            onFixListener = {
+                                if (!hasNotificationAccess()) {
+                                    checkNotificationAccess()
+                                } else {
+                                    WhatsAppNotificationListener.ensureConnected(this@MainActivity)
+                                }
+                            },
+                            onDisableBatteryOptimization = {
+                                requestIgnoreBatteryOptimizations()
+                            },
 
                             onTestSpeech = {
                                 speechManager.speak(
@@ -623,6 +655,33 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        override fun onResume() {
+            super.onResume()
+
+            // Self-heal: permission may be on while the listener is unbound.
+            WhatsAppNotificationListener.ensureConnected(this)
+        }
+
+        private fun isIgnoringBatteryOptimizations(): Boolean {
+            val pm = getSystemService(PowerManager::class.java)
+            return pm.isIgnoringBatteryOptimizations(packageName)
+        }
+
+        private fun requestIgnoreBatteryOptimizations() {
+            try {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            } catch (e: Exception) {
+                startActivity(
+                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                )
+            }
+        }
+
         override fun onDestroy() {
             speechRecognitionManager.destroy()
             speechManager.shutdown()
@@ -636,6 +695,11 @@ class MainActivity : ComponentActivity() {
     @Composable
     fun WhatsAppScreen(
         messages: List<WhatsAppMessage>,
+        accessGranted: Boolean,
+        listenerConnected: Boolean,
+        batteryExempt: Boolean,
+        onFixListener: () -> Unit,
+        onDisableBatteryOptimization: () -> Unit,
         onTestSpeech: () -> Unit,
         onAskToReadMessage: () -> Unit,
         onRequestMicrophonePermission: () -> Unit,
@@ -657,6 +721,48 @@ class MainActivity : ComponentActivity() {
                 text = "WhatsApp Voice Assistant",
                 style = MaterialTheme.typography.headlineSmall
             )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            val statusText = when {
+                !accessGranted -> "Notification access: OFF - tap Fix"
+                !listenerConnected -> "Notification listener: not connected - reconnecting..."
+                else -> "Notification listener: connected"
+            }
+
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.titleSmall,
+                color = if (accessGranted && listenerConnected)
+                    MaterialTheme.colorScheme.primary
+                else
+                    MaterialTheme.colorScheme.error
+            )
+
+            if (!(accessGranted && listenerConnected)) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Button(
+                    onClick = onFixListener,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Fix notification listener")
+                }
+            }
+
+            if (!batteryExempt) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Battery optimization may stop the listener in the background.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+                Button(
+                    onClick = onDisableBatteryOptimization,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Disable battery optimization")
+                }
+            }
 
             Spacer(modifier = Modifier.height(12.dp))
 

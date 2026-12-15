@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import android.Manifest
@@ -58,6 +59,7 @@ class VoiceAssistantService : Service() {
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var queueObserverJob: Job? = null
+    private var listenerWatchdogJob: Job? = null
     private var lastObservedMessageId: String? = null
 
     companion object {
@@ -147,17 +149,27 @@ class VoiceAssistantService : Service() {
             .setOngoing(true)
             .build()
 
-        startForeground(
-            NOTIFICATION_ID,
-            notification
-        )
+        try {
+            startForeground(
+                NOTIFICATION_ID,
+                notification
+            )
+        } catch (e: Exception) {
+            // Android 12+/14+ can refuse a foreground-service start made
+            // from the background (e.g. a sticky restart).
+            Log.e("VoiceAssistantService", "startForeground refused", e)
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         startQueueObserver()
         startWhatsAppForegroundMonitor()
+        startListenerWatchdog()
 
         Log.d("VoiceAssistantService", "Foreground service started")
 
-        return START_NOT_STICKY
+        // Ask Android to restart this service if it gets killed.
+        return START_STICKY
     }
 
     private fun startVoiceInteraction(message: WhatsAppMessage) {
@@ -532,6 +544,21 @@ class VoiceAssistantService : Service() {
     }
 
 
+    // Keeps the notification listener bound without the user having to
+    // toggle the permission in Settings.
+    private fun startListenerWatchdog() {
+        if (listenerWatchdogJob?.isActive == true) return
+
+        listenerWatchdogJob = serviceScope.launch {
+            while (true) {
+                WhatsAppNotificationListener.ensureConnected(
+                    this@VoiceAssistantService
+                )
+                delay(30_000L)
+            }
+        }
+    }
+
     private fun startWhatsAppForegroundMonitor() {
         if (whatsappForegroundMonitorJob?.isActive == true) return
 
@@ -608,6 +635,7 @@ class VoiceAssistantService : Service() {
     override fun onDestroy() {
 
         queueObserverJob?.cancel()
+        listenerWatchdogJob?.cancel()
         serviceScope.cancel()
         if (::callStateManager.isInitialized) {
             callStateManager.stopMonitoring()
