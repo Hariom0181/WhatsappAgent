@@ -60,6 +60,7 @@ class VoiceAssistantService : Service() {
 
     private var queueObserverJob: Job? = null
     private var listenerWatchdogJob: Job? = null
+    private var enabledObserverJob: Job? = null
     private var lastObservedMessageId: String? = null
 
     companion object {
@@ -162,6 +163,13 @@ class VoiceAssistantService : Service() {
             return START_NOT_STICKY
         }
 
+        // Master switch is OFF: we had to call startForeground above, now quit.
+        if (!AssistantSettings.isEnabled(this)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        startEnabledObserver()
         startQueueObserver()
         startWhatsAppForegroundMonitor()
         startListenerWatchdog()
@@ -546,6 +554,20 @@ class VoiceAssistantService : Service() {
 
     // Keeps the notification listener bound without the user having to
     // toggle the permission in Settings.
+    // Stop the whole service as soon as the master switch is turned off.
+    private fun startEnabledObserver() {
+        if (enabledObserverJob?.isActive == true) return
+
+        enabledObserverJob = serviceScope.launch {
+            AssistantSettings.enabled.collect { isOn ->
+                if (!isOn) {
+                    WhatsAppMessageStore.clearPendingVoiceMessages()
+                    stopSelf()
+                }
+            }
+        }
+    }
+
     private fun startListenerWatchdog() {
         if (listenerWatchdogJob?.isActive == true) return
 
@@ -636,6 +658,7 @@ class VoiceAssistantService : Service() {
 
         queueObserverJob?.cancel()
         listenerWatchdogJob?.cancel()
+        enabledObserverJob?.cancel()
         serviceScope.cancel()
         if (::callStateManager.isInitialized) {
             callStateManager.stopMonitoring()

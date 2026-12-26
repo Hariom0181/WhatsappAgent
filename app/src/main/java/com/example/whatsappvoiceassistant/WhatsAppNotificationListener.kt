@@ -75,6 +75,7 @@ class WhatsAppNotificationListener : NotificationListenerService() {
         fun ensureConnected(context: Context) {
             val appContext = context.applicationContext
 
+            if (!AssistantSettings.isEnabled(appContext)) return
             if (!isAccessGranted(appContext) || isConnected) return
 
             val component = ComponentName(
@@ -171,6 +172,11 @@ class WhatsAppNotificationListener : NotificationListenerService() {
         super.onNotificationPosted(sbn)
 
         if (sbn.packageName !in WHATSAPP_PACKAGES) {
+            return
+        }
+
+        // Master switch is OFF: ignore everything.
+        if (!AssistantSettings.isEnabled(this)) {
             return
         }
 

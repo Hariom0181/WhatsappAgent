@@ -38,6 +38,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -303,6 +305,8 @@ fun SplashScreen(onFinished: () -> Unit) {
 @Composable
 fun AssistantScreen(
     messages: List<WhatsAppMessage>,
+    assistantEnabled: Boolean,
+    onToggleAssistant: (Boolean) -> Unit,
     accessGranted: Boolean,
     listenerConnected: Boolean,
     batteryExempt: Boolean,
@@ -332,19 +336,22 @@ fun AssistantScreen(
 
         item {
             Header(
+                assistantEnabled = assistantEnabled,
+                onToggleAssistant = onToggleAssistant,
                 healthy = healthy,
                 accessGranted = accessGranted
             )
         }
 
         item {
-            SectionCard(title = "System health") {
+            SectionCard(title = "System health", dimmed = !assistantEnabled) {
                 HealthRow(
                     label = "Notification listener",
                     ok = healthy,
                     okText = "Connected",
                     badText = if (!accessGranted) "Access off" else "Reconnecting",
                     actionLabel = "Fix",
+                    enabled = assistantEnabled,
                     onAction = onFixListener
                 )
 
@@ -356,13 +363,14 @@ fun AssistantScreen(
                     okText = "Unrestricted",
                     badText = "May stop the app",
                     actionLabel = "Allow",
+                    enabled = assistantEnabled,
                     onAction = onDisableBatteryOptimization
                 )
             }
         }
 
         item {
-            SectionCard(title = "Quick actions") {
+            SectionCard(title = "Quick actions", dimmed = !assistantEnabled) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -370,12 +378,14 @@ fun AssistantScreen(
                     ActionButton(
                         text = "Test speech",
                         onClick = onTestSpeech,
+                        enabled = assistantEnabled,
                         primary = true,
                         modifier = Modifier.weight(1f)
                     )
                     ActionButton(
                         text = "Read question",
                         onClick = onAskToReadMessage,
+                        enabled = assistantEnabled,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -389,11 +399,13 @@ fun AssistantScreen(
                     ActionButton(
                         text = "Enable mic",
                         onClick = onRequestMicrophonePermission,
+                        enabled = assistantEnabled,
                         modifier = Modifier.weight(1f)
                     )
                     ActionButton(
                         text = "Test listening",
                         onClick = onStartSpeechRecognition,
+                        enabled = assistantEnabled,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -401,7 +413,7 @@ fun AssistantScreen(
         }
 
         item {
-            SectionCard(title = "Last recognized speech") {
+            SectionCard(title = "Last recognized speech", dimmed = !assistantEnabled) {
                 Text(
                     text = recognizedText,
                     style = MaterialTheme.typography.bodyLarge,
@@ -458,11 +470,18 @@ fun AssistantScreen(
 
 @Composable
 private fun Header(
+    assistantEnabled: Boolean,
+    onToggleAssistant: (Boolean) -> Unit,
     healthy: Boolean,
     accessGranted: Boolean
 ) {
-    val statusColor = if (healthy) OkColor else WarnColor
+    val statusColor = when {
+        !assistantEnabled -> Color(0xFF9AA5A0)
+        healthy -> OkColor
+        else -> WarnColor
+    }
     val statusText = when {
+        !assistantEnabled -> "Assistant is OFF - nothing is monitored"
         healthy -> "Listening for WhatsApp messages"
         !accessGranted -> "Notification access is off"
         else -> "Reconnecting to notifications..."
@@ -502,7 +521,7 @@ private fun Header(
 
                 Spacer(modifier = Modifier.width(14.dp))
 
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Voice Assistant",
                         color = Color.White,
@@ -513,6 +532,27 @@ private fun Header(
                         text = "Hear and reply to WhatsApp by voice",
                         color = Color.White.copy(alpha = 0.8f),
                         fontSize = 13.sp
+                    )
+                }
+
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Switch(
+                        checked = assistantEnabled,
+                        onCheckedChange = onToggleAssistant,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = WaGreen,
+                            checkedBorderColor = Color.Transparent,
+                            uncheckedThumbColor = Color.White,
+                            uncheckedTrackColor = Color.White.copy(alpha = 0.3f),
+                            uncheckedBorderColor = Color.Transparent
+                        )
+                    )
+                    Text(
+                        text = if (assistantEnabled) "ON" else "OFF",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }
@@ -529,7 +569,7 @@ private fun Header(
                 Box(
                     modifier = Modifier
                         .size(10.dp)
-                        .alpha(if (healthy) pulse else 1f)
+                        .alpha(if (assistantEnabled && healthy) pulse else 1f)
                         .clip(CircleShape)
                         .background(statusColor)
                 )
@@ -548,12 +588,14 @@ private fun Header(
 @Composable
 private fun SectionCard(
     title: String,
+    dimmed: Boolean = false,
     content: @Composable () -> Unit
 ) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 16.dp)
+            .alpha(if (dimmed) 0.45f else 1f),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface
@@ -580,6 +622,7 @@ private fun HealthRow(
     okText: String,
     badText: String,
     actionLabel: String,
+    enabled: Boolean,
     onAction: () -> Unit
 ) {
     Row(
@@ -612,6 +655,7 @@ private fun HealthRow(
         if (!ok) {
             FilledTonalButton(
                 onClick = onAction,
+                enabled = enabled,
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Text(actionLabel)
@@ -625,11 +669,13 @@ private fun ActionButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     primary: Boolean = false
 ) {
     if (primary) {
         Button(
             onClick = onClick,
+            enabled = enabled,
             modifier = modifier.height(48.dp),
             shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(
@@ -641,6 +687,7 @@ private fun ActionButton(
     } else {
         FilledTonalButton(
             onClick = onClick,
+            enabled = enabled,
             modifier = modifier.height(48.dp),
             shape = RoundedCornerShape(14.dp)
         ) {

@@ -107,13 +107,15 @@ class MainActivity : ComponentActivity() {
                 missingPermissions.toTypedArray()
             )
         } else {
-            callStateManager.startMonitoring()
+            if (AssistantSettings.isEnabled(this)) callStateManager.startMonitoring()
             checkNotificationAccess()
             startVoiceAssistantService()
         }
     }
 
     private fun startVoiceAssistantService() {
+
+        if (!AssistantSettings.isEnabled(this)) return
 
         if (
             ContextCompat.checkSelfPermission(
@@ -161,6 +163,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun checkNotificationAccess() {
+        if (!AssistantSettings.isEnabled(this)) return
         if (!hasNotificationAccess()) {
             notificationAccessSettings.launch(
                 Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
@@ -202,7 +205,7 @@ class MainActivity : ComponentActivity() {
                     Manifest.permission.READ_PHONE_STATE
                 ) == PackageManager.PERMISSION_GRANTED
             ) {
-                callStateManager.startMonitoring()
+                if (AssistantSettings.isEnabled(this)) callStateManager.startMonitoring()
             }
 
             checkNotificationAccess()
@@ -342,6 +345,7 @@ class MainActivity : ComponentActivity() {
 
         override fun onCreate(savedInstanceState: Bundle?) {
             super.onCreate(savedInstanceState)
+            AssistantSettings.load(applicationContext)
 
             callStateManager = CallStateManager(this) { isCallActive ->
 
@@ -600,6 +604,9 @@ class MainActivity : ComponentActivity() {
                     val messages by WhatsAppMessageStore.messages
                         .collectAsStateWithLifecycle()
 
+                    val assistantEnabled by AssistantSettings.enabled
+                        .collectAsStateWithLifecycle()
+
                     var listenerConnected by remember { mutableStateOf(false) }
                     var accessGranted by remember { mutableStateOf(false) }
                     var batteryExempt by remember { mutableStateOf(true) }
@@ -629,6 +636,9 @@ class MainActivity : ComponentActivity() {
                         } else {
                             AssistantScreen(
                                 messages = messages,
+
+                                assistantEnabled = assistantEnabled,
+                                onToggleAssistant = { setAssistantEnabled(it) },
 
                                 accessGranted = accessGranted,
                                 listenerConnected = listenerConnected,
@@ -666,6 +676,34 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+
+        // Master ON/OFF switch for the entire app.
+        private fun setAssistantEnabled(enabled: Boolean) {
+            AssistantSettings.setEnabled(this, enabled)
+
+            if (enabled) {
+                if (::callStateManager.isInitialized) {
+                    callStateManager.startMonitoring()
+                }
+                checkNotificationAccess()
+                startVoiceAssistantService()
+                WhatsAppNotificationListener.ensureConnected(this)
+            } else {
+                stopService(Intent(this, VoiceAssistantService::class.java))
+                WhatsAppMessageStore.clearPendingVoiceMessages()
+                speechManager.stopAndClear()
+                speechRecognitionManager.cancelForCall()
+                if (::callStateManager.isInitialized) {
+                    callStateManager.stopMonitoring()
+                }
+            }
+
+            Toast.makeText(
+                this,
+                if (enabled) "Voice Assistant ON" else "Voice Assistant OFF",
+                Toast.LENGTH_SHORT
+            ).show()
         }
 
         override fun onResume() {
